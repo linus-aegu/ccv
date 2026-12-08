@@ -575,6 +575,7 @@ static int _ccv_nnc_gemm_forw(const ccv_nnc_cmd_t cmd, const ccv_nnc_hint_t hint
 		// Without neural accelerators the GPU rows run Int8MatMul, whose limits the
 		// split checks itself; the GPU alone may still dequantize for GEMM instead.
 		uint32_t ane_and_gpu_ane_rows = 0;
+		int ane_failed = 0;
 		const int use_ane_and_gpu_rowwise_gemm =
 			use_ane_rowwise_gemm &&
 			(use_neural_accelerators ? use_scaled_gemm : (!is_batched && !(ccv_nnc_flags() & CCV_NNC_DISABLE_MFA_GEMM))) &&
@@ -616,11 +617,18 @@ static int _ccv_nnc_gemm_forw(const ccv_nnc_cmd_t cmd, const ccv_nnc_hint_t hint
 				return CCV_NNC_EXEC_SUCCESS;
 			}
 			if (status < 0)
-				return CCV_NNC_EXEC_INVALID;
+			{
+				// The ANE program failed (CoreML at times rejects its INT8 inputs on iOS with "Invalid
+				// multi-array data type"), so its rows were never written. Returning invalid left them as
+				// whatever the output held, which callers took as a result. The GPU computes the whole GEMM
+				// below instead, after the split's own GPU rows on the same stream.
+				ccv_nnc_mfa_log_message("Hybrid ANE + GPU rowwise GEMM failed on the ANE; the GPU computes it instead.");
+				ane_failed = 1;
+			}
 		}
 
 		const int use_ane_alone_rowwise_gemm =
-			use_ane_rowwise_gemm && !(use_ane_and_gpu_rowwise_gemm && ane_and_gpu_ane_rows == 0);
+			use_ane_rowwise_gemm && !ane_failed && !(use_ane_and_gpu_rowwise_gemm && ane_and_gpu_ane_rows == 0);
 		if (use_ane_alone_rowwise_gemm)
 		{
 			ccv_nnc_mfa_ane_rowwise_gemm_params_t params = {
